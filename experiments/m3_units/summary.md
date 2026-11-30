@@ -5,11 +5,14 @@
 
 ## 1. 代码版本与产物
 
-- 代码提交：**`47e0442`**（单元文件和错误类型报告都在提交之后生成，`meta.json` / `run_meta.json` 记录的提交号与代码一致）。
+- 代码提交：单元构造 **`47e0442`**；错误类型的拆分/合并规则修改为 **`55a3c39`**。
+  单元文件在 `47e0442` 之后生成，错误类型报告在 `55a3c39` 之后重新生成，记录的提交号都与代码一致。
+  规则修改只影响错误类型报告，不影响单元文件。
 - 单元文件：`outputs/cache/units/<dataset>/<小模型 run_tag>/{oof_train,validation,test}.jsonl` + `meta.json`
   - SROIE：`outputs/cache/units/sroie/20261117_234201_lm_sroie/`
   - CORD：`outputs/cache/units/cord/20261117_235032_lm_cord/`
-- 错误类型报告：`outputs/20261130_215750_error_types_sroie/`、`outputs/20261130_215750_error_types_cord/`
+- 错误类型报告：`outputs/20261130_220259_error_types_sroie/`、`outputs/20261130_220300_error_types_cord/`
+  （规则修改前的旧报告 `outputs/20261130_215750_error_types_*` 保留，不再使用）
   （`report.json`，以及每个出错单元的 `unit_error_types_{oof_train,validation}.jsonl`，含 error_type 和 error_types_all）。
 - FieldUnit 新增 `pred_spans`（选中的各预测片段的词下标，分开存）；`span_idxs` 为其并集。
 - 大模型结果尚未合并（`vlm_values` / `vlm_correct` 为 None）。M5 之后用 `join_vlm` 合并到新的 tag
@@ -86,23 +89,29 @@ char 的 104 个**全部**属于这 116 个上限单元，差额 12 个完全由
 
 | 类型 | oof_train 主类型（478） | oof_train 出现过 | validation 主类型（37） | validation 出现过 |
 |---|---|---|---|---|
-| missing | 177（37.0%） | 177 | 14（37.8%） | 14 |
-| spurious | 250（52.3%） | 250 | 19（51.4%） | 19 |
-| wrong_entity | 14（2.9%） | 15 | 4（10.8%） | 4 |
-| boundary | 37（7.7%） | **68** | 0 | **5** |
+| missing | 175（36.6%） | 175 | 14（37.8%） | 14 |
+| spurious | 232（48.5%） | 232 | 14（37.8%） | 14 |
+| wrong_entity | 13（2.7%） | 14 | 4（10.8%） | 4 |
+| boundary | 58（12.1%） | **68** | 5（13.5%） | 5 |
 | char | 0 | 0 | 0 | 0 |
 | unlabeled | 0 | 0 | 0 | 0 |
 
 - CORD 的真实值就是标注词的原文（OCR 上限只有 1 个单元），所以没有 char 类。
-- missing / spurious 再细分（oof_train）：missing 177 = 整字段漏抽 127 + 多值中少了片段 50；
-  spurious 250 = 整字段多抽 109 + 多值中多了片段 141。整字段漏抽/多抽（共 236 个）按字段组：
+- missing / spurious 再细分（oof_train）：missing 175 = 整字段漏抽 127 + 多值中少了片段 48；
+  spurious 232 = 整字段多抽 109 + 多值中多了片段 123。整字段漏抽/多抽（共 236 个）按字段组：
   TOTAL.* 77（漏 39、多 38）、SUB_TOTAL.* 72（漏 46、多 26）、MENU.* 87（漏 42、多 45）。
   前两组都是“有的票据有、有的票据没有”的字段，小模型判断“该字段是否存在”时容易出错。
-- boundary 的“出现过”（68）明显多于主类型（37）：多值单元里常常同时有边界错误和更高优先级的漏抽/多抽。
-- **配对规则的一个副作用（待定）**：小模型把一个真实片段拆成两段时，第二段因对应的真实片段已被配对而记为 spurious；
-  把两个真实片段合成一段时记为 missing。oof_train 中“多值中多了片段”的 141 个里有 20 个属于拆分，
-  “多值中少了片段”的 50 个里有 3 个属于合并（validation：9 个里 5 个、7 个里 0 个）。
-  按已确定的规则未作改动；若希望把拆分/合并归入 boundary，需要修改 8.2 节的规则。
+- boundary 的“出现过”（68）多于主类型（58）：多值单元里常常同时有边界错误和更高优先级的漏抽/多抽。
+- **拆分与合并记为 boundary**（algorithm.md 8.2 节第 3 条）：未配上的预测片段若词全部落在某个已配对的真实片段里（拆分），
+  或未配上的真实片段的词全部落在某个已配对的预测片段里（合并），记为 boundary，不再记为 spurious / missing。
+  与修改前相比，主类型的变化：
+  - oof_train：spurious → boundary 18 个，missing → boundary 3 个，wrong_entity → missing 1 个；
+  - validation：spurious → boundary 5 个；SROIE 没有变化（全是单值字段）。
+  - wrong_entity → missing 的 1 个：该单元中原来与某个未配上的真实片段配成 wrong_entity 的预测片段其实是拆分出来的，
+    改记 boundary 后那个真实片段就剩下来，记为 missing。
+  - “出现过的类型”中的 boundary 数没有变化（68 / 5）：发生拆分或合并时，已配对的那一对词集合本来就不同，原来就已记过 boundary。
+  - 修改前用“与已配对片段有重叠”粗估的拆分单元是 20 个，实际主类型改变的是 18 个：其余单元要么多出的片段并非全部落在
+    已配对的真实片段里，要么还有别的真正多出的片段，主类型仍是 spurious。
 
 ### d. routing_outcomes 单元测试
 
@@ -111,6 +120,6 @@ char 的 104 个**全部**属于这 116 个上限单元，差额 12 个完全由
 
 ## 3. 其他
 
-- `pytest`：64 个测试全部通过。
+- `pytest`：67 个测试全部通过。
 - `routing_outcomes` 返回：调用比例、送去的单元数、改对数、改错数、净收益、改对率、改错率（分母为送去的单元数）。
   解析失败率在 M4 的大模型复核模块中统计。
