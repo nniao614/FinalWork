@@ -1,0 +1,8 @@
+# SROIE 路由相关配置（M3 起使用：单元构造、错误类型；M7 路由网络训练继续在此基础上配置）
+# 单元：python -m src.router.units --config configs/router_sroie.yaml
+# 错误类型：python -m src.eval.error_types --config configs/router_sroie.yaml
+_base_: layoutlm_sroie.yaml
+
+router:
+  layoutlm_run_dir: outputs/20261117_234201_lm_sroie   # M1 完整模型（其目录名即小模型缓存的 run_tag）
+  fields_to_route: auto     # SROIE 按 auto 规则得到 COMPANY / DATE / ADDRESS / TOTAL

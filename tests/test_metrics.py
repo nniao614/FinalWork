@@ -67,3 +67,54 @@ def test_values_match():
     assert not values_match("TOTAL", ["9.00"], [])             # 多抽
     assert values_match("MENU.NM", ["b", "A"], ["a", "B"])     # 多值按多重集合，与顺序无关
     assert not values_match("MENU.NM", ["A"], ["A", "A"])
+
+
+def _units_for_outcomes():
+    from src.router.units import FieldUnit
+
+    def u(sid, field, pred, gold):
+        from src.eval.metrics import values_match
+        return FieldUnit(sample_id=sid, field=field, pred_values=pred, span_idxs=[], pred_spans=[[0]] * len(pred),
+                         gold_values=gold, small_correct=values_match(field, pred, gold))
+    return [
+        u("a", "TOTAL", ["8.00"], ["9.00"]),      # 小模型错
+        u("a", "DATE", ["01/01/2018"], ["01/01/2018"]),   # 小模型对
+        u("b", "TOTAL", [], ["5.00"]),            # 小模型错（漏抽）
+        u("b", "DATE", ["02/02/2018"], ["02/02/2018"]),   # 小模型对，未送去
+        u("c", "TOTAL", ["7.00"], ["7.50"]),      # 小模型错，未送去
+    ]
+
+
+def test_routing_outcomes_rescued_broken_unchanged():
+    from src.eval.metrics import routing_outcomes
+    units = _units_for_outcomes()
+    routed = {("a", "TOTAL"), ("a", "DATE"), ("b", "TOTAL")}
+    final = {
+        ("a", "TOTAL"): ["9.00"],          # 改对：错 → 对
+        ("a", "DATE"): ["01/02/2018"],     # 改错：对 → 错
+        ("b", "TOTAL"): ["6.00"],          # 不变：错 → 仍错
+    }
+    r = routing_outcomes(units, routed, final)
+    assert r == {"num_units": 5, "num_routed": 3, "vlm_call_ratio": 0.6, "rescued": 1, "broken": 1,
+                 "net_gain": 0, "rescue_rate": 0.3333, "break_rate": 0.3333}
+
+
+def test_routing_outcomes_unchanged_and_empty_routing():
+    from src.eval.metrics import routing_outcomes
+    units = _units_for_outcomes()
+    # 送去的单元大模型给出与小模型相同（正确）的值：对 → 对，不算改对也不算改错
+    r = routing_outcomes(units, {("a", "DATE")}, {("a", "DATE"): ["01/01/2018"]})
+    assert (r["rescued"], r["broken"], r["net_gain"], r["rescue_rate"]) == (0, 0, 0, 0.0)
+    # 不送任何单元：调用比例 0，全部保持小模型结果
+    r0 = routing_outcomes(units, set(), {})
+    assert (r0["num_routed"], r0["vlm_call_ratio"], r0["rescued"], r0["broken"]) == (0, 0.0, 0, 0)
+
+
+def test_routing_outcomes_rejects_inconsistent_inputs():
+    import pytest
+    from src.eval.metrics import routing_outcomes
+    units = _units_for_outcomes()
+    with pytest.raises(ValueError):     # 未送去的单元最终值被改了
+        routing_outcomes(units, set(), {("c", "TOTAL"): ["7.50"]})
+    with pytest.raises(ValueError):     # routed 中有不存在的单元
+        routing_outcomes(units, {("z", "TOTAL")}, {})
