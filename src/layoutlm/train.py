@@ -3,7 +3,8 @@
 - 标准词元分类交叉熵（只算第一个子词），AdamW，学习率 5e-5，线性预热 10%，CUDA 上用 bf16。
 - 完整模型：在全部训练集上训练，每轮在验证集上算字段级 micro F1（field_prf），
   最多 `layoutlm.epochs` 轮，连续 `early_stop_patience` 轮不提升就停止；记录最佳轮数 E*（从 1 开始）。
-- `train_model(..., fixed_epochs=E*)` 固定训练 E* 轮、不看验证集，供 M2 的 5 折交叉验证复用。
+- `train_model(..., fixed_epochs=E*)` 固定训练 E* 轮、不看验证集，供 M2 的 5 折交叉验证复用；
+  学习率曲线仍按 layoutlm.epochs 计算（与完整训练一致），只是在第 E* 轮停止。
 
 输出（运行目录 outputs/<时间>_lm_<数据集>/）：
     best/              最佳权重与 processor（固定轮数时为 final/）
@@ -43,6 +44,8 @@ class TrainResult:
     best_val_f1: Optional[float]
     ckpt_dir: Path
     history: List[Dict[str, Any]] = field(default_factory=list)
+    model: Any = field(default=None, repr=False)       # return_model=True 时返回训练好的模型
+    processor: Any = field(default=None, repr=False)
 
 
 def build_model(cfg: Dict[str, Any], labels: List[str]):
@@ -65,6 +68,24 @@ def build_optimizer(model, lm: Dict[str, Any]) -> torch.optim.Optimizer:
          {"params": no_decay, "weight_decay": 0.0}], lr=lm["lr"])
 
 
+def build_scheduler(optimizer: torch.optim.Optimizer, lm: Dict[str, Any], steps_per_epoch: int):
+    """线性预热 + 线性衰减的学习率曲线。
+
+    **总步数始终按 layoutlm.epochs（完整训练的最大轮数）计算**，与实际训练多少轮无关。
+    这样固定训练 E* 轮（M2 交叉验证）时，第 E* 轮结束时的学习率与完整训练第 E* 轮结束时相同，
+    而不是把整条曲线压缩到 E* 轮内衰减到 0。
+    """
+    from transformers import get_linear_schedule_with_warmup
+
+    total_steps = steps_per_epoch * lm["epochs"]
+    return get_linear_schedule_with_warmup(optimizer, int(lm["warmup_ratio"] * total_steps), total_steps)
+
+
+def is_optimizer_step(step: int, n_batches: int, accum: int) -> bool:
+    """第 step 个批（从 1 开始）结束后是否更新参数：每 accum 个批更新一次，每轮最后一个批也更新。"""
+    return step % accum == 0 or step == n_batches
+
+
 def evaluate(model, processor, samples: List[Sample], cfg: Dict[str, Any], device: str,
              id2label: Dict[int, str], log: Callable[[str], None] = print) -> dict:
     """在一组票据上推理并用 field_prf 评估。"""
@@ -77,14 +98,15 @@ def evaluate(model, processor, samples: List[Sample], cfg: Dict[str, Any], devic
 def train_model(
     cfg: Dict[str, Any], train_samples: List[Sample], val_samples: Optional[List[Sample]],
     out_dir: Path, fixed_epochs: Optional[int] = None, log: Callable[[str], None] = print,
+    save_ckpt: bool = True, return_model: bool = False,
 ) -> TrainResult:
     """训练 LayoutLMv3。
 
     val_samples 不为空且 fixed_epochs 为 None：按验证集 micro F1 早停，保存最佳权重到 out_dir/best。
-    fixed_epochs 给定：固定训练这么多轮、不看验证集，保存到 out_dir/final（M2 交叉验证用）。
+    fixed_epochs 给定：固定训练这么多轮、不看验证集（M2 交叉验证用）；学习率曲线仍按 layoutlm.epochs 计算，
+    只是训练到第 fixed_epochs 轮就停止。save_ckpt=True 时把最终权重保存到 out_dir/final。
+    return_model=True 时在结果中返回训练好的模型和 processor（调用方用完后应自行删除并清空显存缓存）。
     """
-    from transformers import get_linear_schedule_with_warmup
-
     lm = cfg["layoutlm"]
     device = get_device(cfg["device"])
     labels, label2id, id2label = load_label_list(cfg)
@@ -99,13 +121,13 @@ def train_model(
                         num_workers=lm["num_workers"], collate_fn=make_collate(processor.tokenizer.pad_token_id))
 
     use_early_stop = fixed_epochs is None and bool(val_samples)
+    if fixed_epochs is not None and not 1 <= fixed_epochs <= lm["epochs"]:
+        raise ValueError(f"fixed_epochs={fixed_epochs} 必须在 1～layoutlm.epochs={lm['epochs']} 之间")
     max_epochs = fixed_epochs if fixed_epochs is not None else lm["epochs"]
     accum = lm["grad_accum"]
     steps_per_epoch = math.ceil(len(loader) / accum)
-    total_steps = steps_per_epoch * max_epochs
     optimizer = build_optimizer(model, lm)
-    scheduler = get_linear_schedule_with_warmup(
-        optimizer, int(lm["warmup_ratio"] * total_steps), total_steps)
+    scheduler = build_scheduler(optimizer, lm, steps_per_epoch)
     ckpt_dir = out_dir / ("best" if use_early_stop else "final")
 
     history: List[Dict[str, Any]] = []
@@ -123,7 +145,7 @@ def train_model(
             (loss / accum).backward()
             total_loss += loss.item()
             n_batches += 1
-            if step % accum == 0 or step == len(loader):
+            if is_optimizer_step(step, len(loader), accum):
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 optimizer.step()
                 scheduler.step()
@@ -151,11 +173,16 @@ def train_model(
             break
 
     if not use_early_stop:
-        model.save_pretrained(ckpt_dir)
-        processor.save_pretrained(ckpt_dir)
+        if save_ckpt:
+            model.save_pretrained(ckpt_dir)
+            processor.save_pretrained(ckpt_dir)
         best_epoch = max_epochs
-    return TrainResult(best_epoch=best_epoch, best_val_f1=best_f1 if use_early_stop else None,
-                       ckpt_dir=ckpt_dir, history=history)
+    del optimizer, scheduler
+    result = TrainResult(best_epoch=best_epoch, best_val_f1=best_f1 if use_early_stop else None,
+                         ckpt_dir=ckpt_dir, history=history)
+    if return_model:
+        result.model, result.processor = model, processor
+    return result
 
 
 def main(argv: Optional[list] = None) -> None:

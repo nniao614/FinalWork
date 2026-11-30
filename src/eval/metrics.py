@@ -101,6 +101,16 @@ def canonicalize(field: str, value: str) -> str:
     return v
 
 
+def values_match(field: str, pred: Sequence[str], gold: Sequence[str]) -> bool:
+    """单元（一张票据的一种字段）是否正确：归一化后按多重集合比较；两边都为空也算正确。
+
+    与 `field_prf` 里的 exact_match 口径一致（空白值忽略）。规格见 docs/algorithm.md 1.1 节。
+    """
+    pc = Counter(canonicalize(field, v) for v in pred if str(v).strip())
+    gc = Counter(canonicalize(field, v) for v in gold if str(v).strip())
+    return pc == gc
+
+
 def field_prf(preds: Sequence[Fields], golds: Sequence[Fields]) -> dict:
     """逐字段与总体 P/R/F1。preds 和 golds 按票据一一对应。"""
     if len(preds) != len(golds):
