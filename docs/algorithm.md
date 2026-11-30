@@ -45,7 +45,9 @@ class FieldUnit:
     sample_id: str
     field: str
     pred_values: list[str]        # 小模型预测值（spans_to_fields 的结果），可能为空
-    span_idxs: list[int]          # 小模型预测片段覆盖的所有词下标，可能为空
+    span_idxs: list[int]          # 小模型预测片段覆盖的所有词下标（= pred_spans 的并集，升序），可能为空
+    pred_spans: list[list[int]]   # 选中的各个预测片段的词下标，分开存，与 pred_values 一一对应；
+                                  # 第 6 节的模拟错误（去掉片段首尾词等）和 8.2 节的错误分类都要按片段操作
     gold_values: list[str]
     small_correct: bool
     vlm_values: list[str] | None  # 大模型复核结果（无定向提示版本）；解析失败为 None
@@ -61,6 +63,10 @@ class FieldUnit:
     def label_error(self) -> int:   # 对照组训练目标：小模型错
         return int(not self.small_correct)
 ```
+
+单元文件只由小模型缓存构造一次；大模型结果之后用 `join_vlm` 合并，写到新的 tag（`<小模型 tag>__<大模型版本>__<prompt_version>`），
+不改动原单元文件。合并时检查大模型缓存元信息里的来源 `source`：`oof_train` 只能合并 `cv`（2 折 LoRA 交叉推理）或
+`zeroshot` 的结果，`validation` / `test` 只能合并 `full`（全量 LoRA）或 `zeroshot` 的结果，不匹配时报错（对应 3.4 节）。
 
 单元正确性统一用一个函数判断，放在 `src/eval/metrics.py`：
 
@@ -390,6 +396,18 @@ def routing_outcomes(units, routed: set, final_values) -> dict:
 
 多值字段：只要有一个值属于某类就按上述优先级取最高的一类。输出每类的占比、各路由方法在同一预算下的选中率、大模型改对率。
 真实片段从 `Sample.labels` 的 BIO 解码得到；SROIE 中匹配失败（没有词级标签）的字段单独归为 `unlabeled`，不参与分类。
+
+多值字段（以及一般情况）的具体判定（M3 确定）：
+1. 真实值非空但没有真实片段 → `unlabeled`；预测为空、真实非空 → `missing`；预测非空、真实为空 → `spurious`。
+2. 否则把预测片段（`FieldUnit.pred_spans`）与真实片段按重叠词数贪心配对（重叠最多的先配，只配有重叠的）。
+   配上的对中词集合不同 → `boundary`。
+3. 拆分与合并记为 `boundary`：未配上的预测片段，若其词全部落在某个已配对的真实片段里（小模型把一个值拆成了几段）→ `boundary`；
+   未配上的真实片段，若其词全部落在某个已配对的预测片段里（小模型把几个值合成了一段）→ `boundary`。这些片段不再参与下一步。
+4. 其余未配上的真实片段与未配上的预测片段先两两配成 `wrong_entity`（数量取二者较少者），
+   剩下的真实片段 → `missing`，剩下的预测片段 → `spurious`。
+5. 以上都没有（所有片段的词集合都对上，但值不一致）→ `char`。
+6. 每个单元记录 `error_type`（出现的类型中优先级最高的一类）和 `error_types_all`（出现过的所有类型，按优先级排序）。
+单值字段按此规则与上面五条定义完全一致。
 
 ### 8.3 计时（`timing.py`）
 

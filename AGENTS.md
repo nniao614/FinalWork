@@ -41,7 +41,7 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | 准备 | 项目骨架、统一数据格式、评估指标、配置与工具、测试与 CI、远程开发环境、算法规格文档 | 已完成 |
-| 第 1～3 周（11/9～11/29） | M1～M3：数据准备；LayoutLMv3 训练与推理（保存所有词的隐藏层向量与词级 logits）；5 折交叉验证预测；单元构造与错误类型；统一计时与显存测量 | 进行中：M1 已完成（验证集 micro F1：SROIE 0.9344、CORD 0.9758，见 `experiments/m1_layoutlm/summary.md`）；M2 已完成（`oof_train` 缓存，OOF micro F1：SROIE 0.9148、CORD 0.9572，见 `experiments/m2_cv/summary.md`）；M3 未开始 |
+| 第 1～3 周（11/9～11/29） | M1～M3：数据准备；LayoutLMv3 训练与推理（保存所有词的隐藏层向量与词级 logits）；5 折交叉验证预测；单元构造与错误类型；统一计时与显存测量 | 进行中：M1 已完成（验证集 micro F1：SROIE 0.9344、CORD 0.9758，见 `experiments/m1_layoutlm/summary.md`）；M2 已完成（`oof_train` 缓存，OOF micro F1：SROIE 0.9148、CORD 0.9572，见 `experiments/m2_cv/summary.md`）；M3 已完成（路由单元、错误类型、改对/改错指标，见 `experiments/m3_units/summary.md`）。本行的“统一计时与显存测量”尚未做（algorithm.md 第 11 节归入 M8） |
 | 第 4～6 周（11/30～12/20） | M4～M5：Qwen2.5-VL 零样本与 LoRA（含 2 折 LoRA）；字段复核接口（独立抽取，支持定向提示）；在交叉验证数据上跑大模型生成路由标签 | 未开始 |
 | 第 7～10 周（12/21～1/17） | M6～M8：一致性约束；路由网络训练；特征层面模拟错误；全部对照组与消融实验；错误类型分析 | 未开始 |
 | 第 11～13 周（1/18～2/7） | M9：拍照增强、重新 OCR 的端到端测试集、难样本扩充、鲁棒性实验 | 未开始 |
@@ -61,10 +61,10 @@ src/data/               数据集 → 统一格式 Sample（已完成）
   sroie.py              SROIE 解析 + 字段值到词级标签的规则匹配
   cord.py               CORD v2 解析
   io.py                 jsonl 读写、标签表、训练/验证切分、标注率统计
-src/eval/               评估：metrics.py（已完成，待补充改对/改错指标）、error_types.py、timing.py、plots.py
+src/eval/               评估：metrics.py（字段 F1、values_match、routing_outcomes）、error_types.py（M3）、timing.py、plots.py
 src/layoutlm/           LayoutLMv3：windows / dataset / train / infer（M1）；cv / oof_report（M2）
 src/vlm/                视觉语言模型：prompts / parse / sft / review / cache（待写）
-src/router/             路由：units / consistency / simulate / model / train / baselines / pipeline（待写）
+src/router/             路由：units（M3 已完成）；consistency / simulate / model / train / baselines / pipeline（待写）
 src/augment/            拍照场景增强与重新 OCR：photo / reocr（待写）
 experiments/            各实验的配置与结果汇总
 scripts/check_env.py    环境检查
@@ -111,7 +111,7 @@ Sample(
   正样本 = 小模型错 ∧ 大模型对。
 - **模拟错误样本只用于训练**，验证集和测试集只用真实的交叉验证错误。模拟样本的标签使用不带定向提示的大模型复核缓存结果。
 - 所有方法报告：字段级 P/R/F1、单张平均耗时、P95 耗时、吞吐量、显存峰值；协同方案另报大模型调用比例、
-  复核后改对与改错的比例、解析失败率（`routing_summary` 目前只算调用比例和耗时，改对/改错比例待按 `docs/algorithm.md` 第 8.1 节补充）。
+  复核后改对与改错的比例、解析失败率（调用比例和耗时用 `routing_summary`，改对/改错用 `routing_outcomes`，见 `docs/algorithm.md` 第 8.1 节）。
 - **错误类型分析**（`docs/plan.md` 第 3.6 节、`docs/algorithm.md` 第 8.2 节）：每类报告占比、被路由选中比例、被大模型改对比例。
 - **计时公平**：同一张显卡；先预热若干张不计入；计时范围一致（包含读图与预处理）；批大小一致；计时实验中大模型真实调用，不读缓存。
 - 每次训练/评估用 `make_run_dir` 创建输出目录，自动保存配置和 git 提交号；结果汇总到 `experiments/`。

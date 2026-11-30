@@ -1,0 +1,8 @@
+# CORD 路由相关配置（M3 起使用：单元构造、错误类型；M7 路由网络训练继续在此基础上配置）
+# 单元：python -m src.router.units --config configs/router_cord.yaml
+# 错误类型：python -m src.eval.error_types --config configs/router_cord.yaml
+_base_: layoutlm_cord.yaml
+
+router:
+  layoutlm_run_dir: outputs/20261117_235032_lm_cord    # M1 完整模型（其目录名即小模型缓存的 run_tag）
+  fields_to_route: auto     # 训练集中至少出现在 min_field_docs（50）张票据里的字段，M2 统计为 17 种

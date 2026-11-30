@@ -146,8 +146,45 @@ def field_prf(preds: Sequence[Fields], golds: Sequence[Fields]) -> dict:
     return {"micro": micro, "macro_f1": round(macro_f1, 4), "per_field": per_field}
 
 
+def routing_outcomes(units: Sequence, routed: set, final_values: Dict[tuple, List[str]]) -> dict:
+    """路由结果的改对/改错统计（docs/algorithm.md 8.1 节）。
+
+    units：路由单元（需有 sample_id、field、pred_values、gold_values、small_correct 属性，如 FieldUnit）。
+    routed：被送去大模型的单元键 {(sample_id, field)}。
+    final_values：{(sample_id, field): 合并后的最终值}；缺省的单元视为保持小模型的值。
+    未送去的单元最终值必须等于小模型的值，否则报错（防止合并逻辑出错时悄悄算错）。
+
+    返回：调用比例、送去的单元数、改对数（小模型错→最终对）、改错数（小模型对→最终错）、
+    净收益（改对数 − 改错数）、改对率与改错率（分母都是送去的单元数）。
+    """
+    keys = {(u.sample_id, u.field) for u in units}
+    unknown = set(routed) - keys
+    if unknown:
+        raise ValueError(f"routed 中有 {len(unknown)} 个不存在的单元，例如 {sorted(unknown)[:3]}")
+    rescued = broken = 0
+    for u in units:
+        k = (u.sample_id, u.field)
+        final = final_values.get(k, u.pred_values)
+        if k not in routed and Counter(final) != Counter(u.pred_values):
+            raise ValueError(f"单元 {k} 未送去大模型，但最终值与小模型不同")
+        final_correct = values_match(u.field, final, u.gold_values)
+        if not u.small_correct and final_correct:
+            rescued += 1
+        elif u.small_correct and not final_correct:
+            broken += 1
+    n, n_routed = len(units), len(routed)
+    return {
+        "num_units": n, "num_routed": n_routed,
+        "vlm_call_ratio": round(n_routed / n, 4) if n else 0.0,
+        "rescued": rescued, "broken": broken, "net_gain": rescued - broken,
+        "rescue_rate": round(rescued / n_routed, 4) if n_routed else 0.0,
+        "break_rate": round(broken / n_routed, 4) if n_routed else 0.0,
+    }
+
+
 def routing_summary(n_fields_total: int, n_fields_routed: int, latencies_s: Sequence[float]) -> dict:
-    """协同方案特有的指标：大模型调用比例与平均耗时。"""
+    """协同方案的调用比例与耗时（平均、P95）。改对/改错统计见 `routing_outcomes`，
+    解析失败率在大模型复核模块（M4）中统计。"""
     lat = list(latencies_s)
     return {
         "vlm_call_ratio": round(n_fields_routed / n_fields_total, 4) if n_fields_total else 0.0,
