@@ -1,0 +1,7 @@
+# CORD 小模型 5 折交叉验证预测（里程碑 M2）
+# 运行：python -m src.layoutlm.cv --config configs/cv_cord.yaml
+# 报告：python -m src.layoutlm.oof_report --config configs/cv_cord.yaml
+_base_: layoutlm_cord.yaml
+
+cv:
+  full_run_dir: outputs/20261117_235032_lm_cord    # M1 完整模型（E* 从其 best_epoch.json 读取）

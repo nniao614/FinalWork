@@ -56,3 +56,14 @@ def test_select_spans_keeps_idxs_and_matches_spans_to_fields():
     sel = select_spans(spans, single_value=["TOTAL"])
     assert [s["idxs"] for s in sel["TOTAL"]] == [[2]]
     assert len(select_spans(spans)["TOTAL"]) == 2
+
+
+def test_values_match():
+    from src.eval.metrics import values_match
+    assert values_match("TOTAL", ["RM 9.00"], ["9.00"])
+    assert values_match("TOTAL", [], [])                       # 两边都为空算正确
+    assert values_match("TOTAL", [" "], [])                    # 空白值忽略
+    assert not values_match("TOTAL", [], ["9.00"])             # 漏抽
+    assert not values_match("TOTAL", ["9.00"], [])             # 多抽
+    assert values_match("MENU.NM", ["b", "A"], ["a", "B"])     # 多值按多重集合，与顺序无关
+    assert not values_match("MENU.NM", ["A"], ["A", "A"])

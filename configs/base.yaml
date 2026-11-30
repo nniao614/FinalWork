@@ -29,6 +29,12 @@ layoutlm:
 
 cache_dir: outputs/cache  # 各层缓存的根目录（docs/algorithm.md 1.2）
 
+# 小模型 5 折交叉验证（docs/algorithm.md 2.4，里程碑 M2）；折数用 router.cv_folds
+cv:
+  full_run_dir: null        # M1 完整模型的训练运行目录（读取其中的 best_epoch.json 和 run_meta.json）
+  epochs: null              # 每折训练轮数；null 表示用完整模型的 E*；试跑时可覆盖成 1
+  save_fold_models: false   # 是否保存每折的模型权重（每个约 500 MB）
+
 vlm:
   model_name: Qwen/Qwen2.5-VL-3B-Instruct
   lora:
