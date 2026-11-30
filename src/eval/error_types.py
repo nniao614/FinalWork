@@ -5,7 +5,8 @@
 真实值非空但没有词级标签的字段（SROIE 规则匹配失败）归为 unlabeled，不参与这五类。
 
 多值字段的判定（algorithm.md 8.2 节末尾）：预测片段与真实片段按重叠词数贪心配对；配上的对词集合不同 → boundary；
-未配上的真实片段与预测片段先两两配成 wrong_entity，剩下的真实片段 → missing，剩下的预测片段 → spurious；
+未配上的预测片段若词全部落在某个已配对的真实片段里（拆分），或未配上的真实片段的词全部落在某个已配对的预测片段里（合并）
+→ boundary；其余未配上的真实片段与预测片段先两两配成 wrong_entity，剩下的真实片段 → missing，剩下的预测片段 → spurious；
 都没有 → char。单元记录 error_type（优先级最高的一类）和 error_types_all（出现过的所有类型）。
 
 统计只在 oof_train 和 validation 上做，**不读取测试集**。
@@ -69,6 +70,16 @@ def classify_error(
     types = set()
     if any(set(pred_spans[i]) != set(gold_span_list[j]) for i, j in pairs):
         types.add("boundary")
+    # 拆分：未配上的预测片段的词全部落在某个已配对的真实片段里 → boundary（而不是 spurious）
+    # 合并：未配上的真实片段的词全部落在某个已配对的预测片段里 → boundary（而不是 missing）
+    paired_g = [set(gold_span_list[j]) for _, j in pairs]
+    paired_p = [set(pred_spans[i]) for i, _ in pairs]
+    split = [i for i in free_p if any(set(pred_spans[i]) <= g for g in paired_g)]
+    merge = [j for j in free_g if any(set(gold_span_list[j]) <= p for p in paired_p)]
+    if split or merge:
+        types.add("boundary")
+    free_p = [i for i in free_p if i not in split]
+    free_g = [j for j in free_g if j not in merge]
     n_wrong = min(len(free_p), len(free_g))
     if n_wrong:
         types.add("wrong_entity")

@@ -55,3 +55,20 @@ def test_error_type_stats_primary_and_any():
     assert st["any"]["boundary"] == {"count": 2, "ratio": 0.5}
     assert sum(v["count"] for v in st["primary"].values()) == 4
     assert st["per_field_primary"] == {"A": {"missing": 1, "boundary": 1}, "B": {"char": 1, "unlabeled": 1}}
+
+
+def test_split_is_boundary_not_spurious():
+    # 小模型把真实片段 [0,1,2] 拆成 [0,1] 和 [2]：[2] 未配上，但全部落在已配对的真实片段里 → boundary
+    assert classify_error([[0, 1], [2]], [[0, 1, 2]], ["a b c"]) == ("boundary", ["boundary"])
+    # 多值字段中的拆分，同时还漏了另一个值：主类型仍是 missing，出现过的类型含 boundary
+    assert classify_error([[0, 1], [2]], [[0, 1, 2], [5]], ["a", "b"]) == ("missing", ["missing", "boundary"])
+
+
+def test_merge_is_boundary_not_missing():
+    # 小模型把真实片段 [0,1] 和 [2] 合成 [0,1,2]：[2] 未配上，但全部落在已配对的预测片段里 → boundary
+    assert classify_error([[0, 1, 2]], [[0, 1], [2]], ["a", "b"]) == ("boundary", ["boundary"])
+
+
+def test_partial_overlap_outside_paired_span_is_not_split():
+    # 未配上的预测片段 [2,3] 只有一部分落在已配对的真实片段 [0,1,2] 里（3 在外面）→ 仍记为 spurious
+    assert classify_error([[0, 1], [2, 3]], [[0, 1, 2]], ["a"]) == ("spurious", ["spurious", "boundary"])
